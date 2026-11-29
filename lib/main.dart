@@ -229,7 +229,12 @@ class _MainScreenState extends State<MainScreen> {
     final theme = Theme.of(context);
     final provider = Provider.of<AppProvider>(context);
 
-    Widget bodyContent = _screens[_selectedIndex];
+    // dataEpoch 变化（例如导入备份后整体重载数据）时整棵页面树重建，
+    // 保证当前页面立刻显示最新数据，而不是沿用旧状态。
+    Widget bodyContent = KeyedSubtree(
+      key: ValueKey<int>(provider.dataEpoch),
+      child: _screens[_selectedIndex],
+    );
 
     return Scaffold(
       body: bodyContent,

@@ -1,5 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:xingmubiao/src/models/user.dart';
+import 'package:xingmubiao/src/services/checkin_service.dart';
+import 'package:xingmubiao/src/services/goal_service.dart';
+import 'package:xingmubiao/src/services/point_service.dart';
+import 'package:xingmubiao/src/services/reward_service.dart';
 import 'package:xingmubiao/src/services/user_service.dart';
 import 'package:xingmubiao/src/storage/local_data_store.dart';
 import 'package:flutter/material.dart' show Color;
@@ -18,6 +22,7 @@ class AppProvider with ChangeNotifier {
   List<User> _users = [];
   String? _selectedChildId;
   bool _initialized = false;
+  int _dataEpoch = 0;
 
   // Theme related
   ThemeStyle _themeStyle = ThemeStyle.day;
@@ -49,6 +54,9 @@ class AppProvider with ChangeNotifier {
 
   bool get isInitialized => _initialized;
 
+  /// 每次整体重新加载数据（例如导入备份）后递增，界面据此整体重建。
+  int get dataEpoch => _dataEpoch;
+
   Future<void> _init() async {
     await UserService.ensureDefaultUsers();
     await _loadUsers();
@@ -59,7 +67,26 @@ class AppProvider with ChangeNotifier {
   }
 
   Future<void> reload() async {
+    // 所有带内存缓存的服务都必须重置，否则导入后界面仍显示旧数据，
+    // 且下一次保存会把旧缓存写回、覆盖刚导入的数据。
     UserService.resetCache();
+    GoalService.resetCache();
+    CheckinService.resetCache();
+    PointService.resetCache();
+    RewardService.resetCache();
+
+    // 把内存中的状态恢复为初始值，再从存储重新读取，
+    // 避免备份里没有的设置项沿用旧值。
+    _users = [];
+    _selectedChildId = null;
+    _themeStyle = ThemeStyle.day;
+    _customBgColorHex = null;
+    _customBgImage = null;
+    _customBgColorOpacity = 0.4;
+    _animationIntensity = AnimationIntensity.medium;
+
+    // 先递增，_init() 结束时的那次通知就会带着新的版本号，触发整体重建。
+    _dataEpoch++;
     await _init();
   }
 

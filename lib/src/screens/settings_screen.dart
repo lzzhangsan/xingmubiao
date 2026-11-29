@@ -23,6 +23,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String? _customColorHex;
   TextEditingController _imageController = TextEditingController();
 
+  // 导出/导入进行中时禁用两个按钮，避免重复点击。
+  bool _busy = false;
+
   @override
   void initState() {
     super.initState();
@@ -73,6 +76,218 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await CheckinService.clear();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('所有成员分数已清零')));
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 数据迁移（导出 / 导入全部数据）
+  // ---------------------------------------------------------------------------
+
+  String _errorText(Object? e) => e is BackupException ? e.message : '$e';
+
+  /// 不可手动关闭的进度对话框；配合 [_closeProgressDialog] 成对使用。
+  void _showProgressDialog(ValueNotifier<String> progress) {
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          content: ValueListenableBuilder<String>(
+            valueListenable: progress,
+            builder: (_, msg, __) => Row(
+              children: [
+                const CircularProgressIndicator(),
+                const SizedBox(width: 16),
+                Expanded(child: Text(msg)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _closeProgressDialog() {
+    if (mounted) Navigator.of(context, rootNavigator: true).pop();
+  }
+
+  Future<void> _showMessage(String title, String message, {String button = '知道了'}) {
+    return showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: SingleChildScrollView(child: Text(message)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(button)),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _exportData() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    final progress = ValueNotifier<String>('准备中...');
+    _showProgressDialog(progress);
+    ExportResult? result;
+    Object? error;
+    try {
+      result = await BackupService.exportAll(progress: progress);
+    } catch (e) {
+      error = e;
+    }
+    _closeProgressDialog();
+    progress.dispose();
+    if (mounted) setState(() => _busy = false);
+    if (!mounted) return;
+
+    if (result == null) {
+      await _showMessage('导出失败', _errorText(error));
+      return;
+    }
+
+    final buffer = StringBuffer()
+      ..writeln('备份文件已生成（${result.sizeText}），并已通过校验。')
+      ..writeln('请在弹出的分享面板里选择“发送到微信/QQ”或“保存到文件”，把它传到新手机。')
+      ..writeln()
+      ..writeln('本次备份包含：')
+      ..writeln(result.summary.toMultiline())
+      ..writeln()
+      ..write('在新手机上安装同一应用后，进入 设置 → 数据迁移 → 导入全部数据，选择这个文件即可。');
+    if (result.missingImages > 0) {
+      buffer
+        ..writeln()
+        ..writeln()
+        ..write('注意：有 ${result.missingImages} 张图片在本机上已找不到原文件'
+            '（可能被系统清理或手动删除），无法放进备份。');
+    }
+    for (final w in result.warnings) {
+      buffer
+        ..writeln()
+        ..write('注意：$w');
+    }
+    await _showMessage('导出完成', buffer.toString());
+  }
+
+  Future<void> _importData() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await _runImport();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _runImport() async {
+    // 1. 选择文件
+    String? path;
+    try {
+      path = await BackupService.pickBackupPath();
+    } catch (e) {
+      if (mounted) await _showMessage('无法选择文件', _errorText(e));
+      return;
+    }
+    if (path == null || !mounted) return;
+
+    // 2. 读取并校验（不改动本机任何数据）
+    final checking = ValueNotifier<String>('正在检查备份文件...');
+    _showProgressDialog(checking);
+    BackupPackage? package;
+    Object? checkError;
+    try {
+      package = await BackupService.readPackage(path);
+    } catch (e) {
+      checkError = e;
+    }
+    _closeProgressDialog();
+    checking.dispose();
+    if (!mounted) return;
+    if (package == null) {
+      await _showMessage('这份备份无法导入', '${_errorText(checkError)}\n\n本机现有数据没有被改动。');
+      return;
+    }
+
+    // 3. 让用户确认，并说明将发生什么
+    final BackupPackage pkg = package;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('确认导入'),
+        content: SingleChildScrollView(
+          child: Text(
+            '备份时间：${pkg.exportedAtText}\n\n'
+            '备份内容：\n${pkg.summary.toMultiline()}\n\n'
+            '导入会用备份内容完整替换本机现有的全部数据和设置，且无法撤销。\n'
+            '如果导入中途出错，会自动恢复到导入前的状态。',
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('覆盖并导入', style: TextStyle(color: Colors.red)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    // 4. 恢复数据，并立刻刷新整个应用的界面
+    final progress = ValueNotifier<String>('准备中...');
+    _showProgressDialog(progress);
+    ImportResult? result;
+    Object? restoreError;
+    Object? refreshError;
+    try {
+      result = await BackupService.restore(package, progress: progress);
+      progress.value = '正在刷新界面...';
+      if (mounted) {
+        // 设置页自己缓存的临时状态也要丢弃，重新按导入后的设置显示。
+        _selectedStyle = null;
+        _customColorHex = null;
+        try {
+          await context.read<AppProvider>().reload();
+        } catch (e) {
+          refreshError = e;
+        }
+      }
+    } catch (e) {
+      restoreError = e;
+    }
+    _closeProgressDialog();
+    progress.dispose();
+    if (!mounted) return;
+
+    if (result == null) {
+      await _showMessage('导入失败', _errorText(restoreError));
+      return;
+    }
+
+    if (refreshError != null) {
+      await _showMessage(
+        '数据已导入',
+        '备份数据已经完整写入，但界面刷新时出错了。\n'
+        '请完全关闭应用后重新打开，就能看到导入的数据。\n\n($refreshError)',
+      );
+      return;
+    }
+
+    final buffer = StringBuffer()
+      ..writeln('已导入并刷新，当前应用里的内容为：')
+      ..write(result.summary.toMultiline());
+    for (final w in result.warnings) {
+      buffer
+        ..writeln()
+        ..write('注意：$w');
+    }
+    await _showMessage('导入成功', buffer.toString(), button: '查看数据');
+    if (mounted) {
+      // 回到主界面，直接看到刚导入的数据。
+      Navigator.of(context).popUntil((route) => route.isFirst);
     }
   }
 
@@ -385,77 +600,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const SizedBox(height: 24),
               const Text('数据迁移', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 4),
+              const Text(
+                '换手机时：先在旧手机点“导出”，把生成的文件传到新手机；'
+                '新手机装好同一应用后点“导入”，选择该文件。'
+                '会完整迁移所有成员、目标、打卡（含图片）、积分、奖励和各项设置。',
+                style: TextStyle(fontSize: 12, color: Colors.black54),
+              ),
               const SizedBox(height: 8),
               ElevatedButton(
-                onPressed: () async {
-                  final progress = ValueNotifier<String>('准备中...');
-                  showDialog(
-                    context: context,
-                    barrierDismissible: false,
-                    builder: (_) => AlertDialog(
-                      content: ValueListenableBuilder<String>(
-                        valueListenable: progress,
-                        builder: (_, msg, __) => Row(
-                          children: [
-                            const CircularProgressIndicator(),
-                            const SizedBox(width: 16),
-                            Expanded(child: Text(msg)),
-                          ],
-                        ),
-                      ),
-                    ),
-                  );
-                  try {
-                    await BackupService.exportAll(progress: progress);
-                  } catch (e) {
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('导出失败：$e')));
-                    }
-                  } finally {
-                    if (context.mounted) Navigator.of(context).pop();
-                  }
-                },
+                onPressed: _busy ? null : _exportData,
                 child: const Text('导出全部数据'),
               ),
               const SizedBox(height: 8),
               ElevatedButton(
-                onPressed: () async {
-                  final progress = ValueNotifier<String>('准备中...');
-                  showDialog(
-                    context: context,
-                    barrierDismissible: false,
-                    builder: (_) => AlertDialog(
-                      content: ValueListenableBuilder<String>(
-                        valueListenable: progress,
-                        builder: (_, msg, __) => Row(
-                          children: [
-                            const CircularProgressIndicator(),
-                            const SizedBox(width: 16),
-                            Expanded(child: Text(msg)),
-                          ],
-                        ),
-                      ),
-                    ),
-                  );
-                  bool ok = false;
-                  try {
-                    ok = await BackupService.importAll(progress: progress);
-                  } catch (e) {
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('导入失败：$e')));
-                    }
-                  } finally {
-                    if (context.mounted) Navigator.of(context).pop();
-                  }
-                  if (ok && context.mounted) {
-                    await context.read<AppProvider>().reload();
-                  }
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text(ok ? '导入成功，数据已刷新' : '导入取消或失败')),
-                    );
-                  }
-                },
+                onPressed: _busy ? null : _importData,
                 child: const Text('导入全部数据'),
               ),
               const SizedBox(height: 16),
