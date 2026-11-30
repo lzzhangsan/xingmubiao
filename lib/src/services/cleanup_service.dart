@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/painting.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xingmubiao/src/storage/local_data_store.dart';
@@ -52,17 +53,36 @@ class CleanupService {
       }
     }
 
-    final appDir = await getApplicationDocumentsDirectory();
-    final imgDir = Directory('${appDir.path}/backup_images');
     var removed = 0;
     var freed = 0;
     var scanned = 0;
 
+    Future<void> deleteIfOrphan(File file) async {
+      scanned++;
+      if (referenced.contains(file.path)) return;
+      try {
+        final len = await file.length();
+        await file.delete();
+        removed++;
+        freed += len;
+      } catch (_) {}
+    }
+
+    // 1. backup_images 里不再被引用的图片
+    final appDir = await getApplicationDocumentsDirectory();
+    final imgDir = Directory('${appDir.path}/backup_images');
     if (await imgDir.exists()) {
       await for (final entity in imgDir.list(recursive: true)) {
-        if (entity is! File) continue;
-        scanned++;
-        if (!referenced.contains(entity.path)) {
+        if (entity is File) await deleteIfOrphan(entity);
+      }
+    }
+
+    // 2. 临时目录全部清掉（导出 zip、临时图片等）
+    final tmp = await getTemporaryDirectory();
+    if (await tmp.exists()) {
+      await for (final entity in tmp.list(recursive: true)) {
+        if (entity is File) {
+          scanned++;
           try {
             final len = await entity.length();
             await entity.delete();
@@ -73,19 +93,28 @@ class CleanupService {
       }
     }
 
-    final tmp = await getTemporaryDirectory();
+    // 3. 应用缓存目录
     try {
-      await for (final entity in tmp.list()) {
-        if (entity is File && entity.path.contains('xingmubiao_backup_')) {
-          scanned++;
-          try {
-            final len = await entity.length();
-            await entity.delete();
-            removed++;
-            freed += len;
-          } catch (_) {}
+      final cacheDir = await getApplicationCacheDirectory();
+      if (await cacheDir.exists()) {
+        await for (final entity in cacheDir.list(recursive: true)) {
+          if (entity is File) {
+            scanned++;
+            try {
+              final len = await entity.length();
+              await entity.delete();
+              removed++;
+              freed += len;
+            } catch (_) {}
+          }
         }
       }
+    } catch (_) {}
+
+    // 4. Flutter 内存图片缓存
+    try {
+      PaintingBinding.instance.imageCache.clear();
+      PaintingBinding.instance.imageCache.clearLiveImages();
     } catch (_) {}
 
     return CleanupResult(
