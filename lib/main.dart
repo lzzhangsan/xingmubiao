@@ -191,6 +191,7 @@ class MainScreen extends StatefulWidget {
 
 class _MainScreenState extends State<MainScreen> {
   int _selectedIndex = 0;
+  late final PageController _pageController;
 
   int _refreshKey = 0;
   AppProvider? _provider;
@@ -206,6 +207,7 @@ class _MainScreenState extends State<MainScreen> {
   @override
   void initState() {
     super.initState();
+    _pageController = PageController(initialPage: _selectedIndex);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         _provider = context.read<AppProvider>();
@@ -220,6 +222,8 @@ class _MainScreenState extends State<MainScreen> {
 
   @override
   void dispose() {
+    _pageController.dispose();
+    
     _provider?.removeListener(_onProviderChanged);
     super.dispose();
   }
@@ -231,52 +235,57 @@ class _MainScreenState extends State<MainScreen> {
 
     // dataEpoch 变化（例如导入备份后整体重载数据）时整棵页面树重建，
     // 保证当前页面立刻显示最新数据，而不是沿用旧状态。
-    Widget bodyContent = KeyedSubtree(
-      key: ValueKey<int>(provider.dataEpoch),
-      child: _screens[_selectedIndex],
+    Widget bodyContent = PageView(
+      controller: _pageController,
+      onPageChanged: (index) {
+        if (_selectedIndex != index) setState(() => _selectedIndex = index);
+      },
+      children: [
+        for (var i = 0; i < _screens.length; i++)
+          KeyedSubtree(
+            key: ValueKey<int>(provider.dataEpoch * 10 + i),
+            child: _screens[i],
+          ),
+      ],
     );
 
     return Scaffold(
       body: bodyContent,
-      bottomNavigationBar: NavigationBar(
-        backgroundColor: theme.colorScheme.surface,
-        indicatorColor: theme.colorScheme.primary.withValues(alpha: 0.12),
-        labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-        selectedIndex: _selectedIndex,
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.family_restroom_outlined),
-            selectedIcon: Icon(Icons.family_restroom),
-            label: '家庭',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.home_outlined),
-            selectedIcon: Icon(Icons.home),
-            label: '首页',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.checklist_outlined),
-            selectedIcon: Icon(Icons.checklist),
-            label: '目标',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.check_circle_outlined),
-            selectedIcon: Icon(Icons.check_circle),
-            label: '打卡',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.card_giftcard_outlined),
-            selectedIcon: Icon(Icons.card_giftcard),
-            label: '心愿',
-          ),
-        ],
-        onDestinationSelected: (index) {
-          setState(() {
-            _selectedIndex = index;
-            // 切到首页或心愿页时强制刷新
-            
-          });
-        },
+      bottomNavigationBar: Container(
+        height: 56,
+        decoration: BoxDecoration(
+          color: theme.colorScheme.surface,
+          border: Border(top: BorderSide(color: theme.dividerColor.withValues(alpha: 0.3), width: 0.5)),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceAround,
+          children: List.generate(5, (i) {
+            final selected = _selectedIndex == i;
+            final icons = [
+              (Icons.family_restroom_outlined, Icons.family_restroom),
+              (Icons.home_outlined, Icons.home_rounded),
+              (Icons.flag_outlined, Icons.flag_rounded),
+              (Icons.check_circle_outline, Icons.check_circle),
+              (Icons.card_giftcard_outlined, Icons.card_giftcard),
+            ];
+            final icon = selected ? icons[i].$2 : icons[i].$1;
+            return Expanded(
+              child: InkWell(
+                onTap: () {
+                  setState(() => _selectedIndex = i);
+                  _pageController.animateToPage(i, duration: const Duration(milliseconds: 280), curve: Curves.easeOutCubic);
+                },
+                child: Center(
+                  child: Icon(
+                    icon,
+                    size: selected ? 28 : 24,
+                    color: selected ? theme.colorScheme.primary : theme.colorScheme.onSurface.withValues(alpha: 0.5),
+                  ),
+                ),
+              ),
+            );
+          }),
+        ),
       ),
       // No global FAB: each screen manages its own actions. The wishlist
       // screen already provides a top-right add button, so the bottom-right
