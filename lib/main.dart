@@ -252,7 +252,7 @@ class _MainScreenState extends State<MainScreen> {
     return Scaffold(
       body: bodyContent,
       bottomNavigationBar: Container(
-        height: 56,
+        height: 52,
         decoration: BoxDecoration(
           color: theme.colorScheme.surface,
           border: Border(top: BorderSide(color: theme.dividerColor.withValues(alpha: 0.3), width: 0.5)),
@@ -261,14 +261,14 @@ class _MainScreenState extends State<MainScreen> {
           mainAxisAlignment: MainAxisAlignment.spaceAround,
           children: List.generate(5, (i) {
             final selected = _selectedIndex == i;
-            final icons = [
-              (Icons.family_restroom_outlined, Icons.family_restroom),
-              (Icons.home_outlined, Icons.home_rounded),
-              (Icons.flag_outlined, Icons.flag_rounded),
-              (Icons.check_circle_outline, Icons.check_circle),
-              (Icons.card_giftcard_outlined, Icons.card_giftcard),
+            const labels = ['总览', '主页', '目标', '打卡', '奖励'];
+            const colors = [
+              Color(0xFFFF6B9D), // 粉
+              Color(0xFFFFB347), // 橙
+              Color(0xFF7ED957), // 绿
+              Color(0xFF5DADE2), // 蓝
+              Color(0xFFBB8FCE), // 紫
             ];
-            final icon = selected ? icons[i].$2 : icons[i].$1;
             return Expanded(
               child: InkWell(
                 onTap: () {
@@ -276,10 +276,14 @@ class _MainScreenState extends State<MainScreen> {
                   _pageController.animateToPage(i, duration: const Duration(milliseconds: 280), curve: Curves.easeOutCubic);
                 },
                 child: Center(
-                  child: Icon(
-                    icon,
-                    size: selected ? 28 : 24,
-                    color: selected ? theme.colorScheme.primary : theme.colorScheme.onSurface.withValues(alpha: 0.5),
+                  child: AnimatedDefaultTextStyle(
+                    duration: const Duration(milliseconds: 200),
+                    style: TextStyle(
+                      fontSize: selected ? 18 : 14,
+                      fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
+                      color: colors[i],
+                    ),
+                    child: Text(labels[i]),
                   ),
                 ),
               ),
