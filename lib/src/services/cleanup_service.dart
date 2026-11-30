@@ -159,4 +159,37 @@ class CleanupService {
     } catch (_) {}
   }
 
+
+  static Future<String> sizeReport() async {
+    Future<int> dirSize(Directory d) async {
+      var s = 0;
+      if (!await d.exists()) return 0;
+      try {
+        await for (final e in d.list(recursive: true)) {
+          if (e is File) {
+            try { s += await e.length(); } catch (_) {}
+          }
+        }
+      } catch (_) {}
+      return s;
+    }
+    String fmt(int b) {
+      final mb = b / (1024 * 1024);
+      if (mb >= 1) return '${mb.toStringAsFixed(1)} MB';
+      return '${(b / 1024).ceil()} KB';
+    }
+    final app = await getApplicationDocumentsDirectory();
+    final cache = await getApplicationCacheDirectory();
+    final tmp = await getTemporaryDirectory();
+    final img = Directory('${app.path}/backup_images');
+    final a = await dirSize(app);
+    final c = await dirSize(cache);
+    final t2 = await dirSize(tmp);
+    final i = await dirSize(img);
+    return '应用文件：${fmt(a)}\n'
+        '其中备份图片：${fmt(i)}\n'
+        '缓存目录：${fmt(c)}\n'
+        '临时目录：${fmt(t2)}';
+  }
+
 }

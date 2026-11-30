@@ -148,11 +148,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
       await _showMessage('清理失败', '$error');
       return;
     }
+    final after = await CleanupService.sizeReport();
     await _showMessage(
       '清理完成',
       '扫描了 ${result.scannedFiles} 个文件\n'
       '删除了 ${result.removedFiles} 个无用文件\n'
-      '释放空间：${result.freedText}',
+      '释放空间：${result.freedText}\n\n'
+      '当前占用：\n$after\n\n'
+      '说明：系统设罾里的「缓存」包含部分系统管理的引擎缓存，'
+      '应用内部无法完全清除，需要在系统设置里点「清除缓存」才能彻底清掉。',
     );
   }
 
