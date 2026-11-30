@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:provider/provider.dart';
 import 'package:xingmubiao/src/services/backup_service.dart';
+import 'package:xingmubiao/src/services/cleanup_service.dart';
 import 'package:xingmubiao/src/services/point_service.dart';
 import 'package:xingmubiao/src/services/checkin_service.dart';
 import 'package:image_picker/image_picker.dart';
@@ -126,7 +127,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  Future<void> _exportData() async {
+  
+  Future<void> _cleanOrphans() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    final progress = ValueNotifier<String>('正在扫描...');
+    _showProgressDialog(progress);
+    CleanupResult? result;
+    Object? error;
+    try {
+      result = await CleanupService.cleanOrphans();
+    } catch (e) {
+      error = e;
+    }
+    _closeProgressDialog();
+    progress.dispose();
+    if (mounted) setState(() => _busy = false);
+    if (!mounted) return;
+    if (result == null) {
+      await _showMessage('清理失败', '$error');
+      return;
+    }
+    await _showMessage(
+      '清理完成',
+      '扫描了 ${result.scannedFiles} 个文件\n'
+      '删除了 ${result.removedFiles} 个无用文件\n'
+      '释放空间：${result.freedText}',
+    );
+  }
+
+Future<void> _exportData() async {
     if (_busy) return;
     setState(() => _busy = true);
     final progress = ValueNotifier<String>('准备中...');
@@ -616,6 +646,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ElevatedButton(
                 onPressed: _busy ? null : _importData,
                 child: const Text('导入全部数据'),
+              ),
+              const SizedBox(height: 16),
+              const Text('空间清理', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 8),
+              ElevatedButton(
+                onPressed: _busy ? null : _cleanOrphans,
+                child: const Text('清理无用文件'),
               ),
               const SizedBox(height: 16),
             ],
