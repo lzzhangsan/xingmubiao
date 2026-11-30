@@ -10,6 +10,7 @@ import 'src/screens/goal_list_screen.dart';
 import 'src/screens/home_screen.dart';
 import 'src/screens/family_dashboard_screen.dart';
 import 'src/screens/settings_screen.dart';
+import 'src/services/cleanup_service.dart';
 import 'src/screens/wishlist_screen.dart';
 import 'src/screens/add_reward_screen.dart';
 import 'src/services/firebase_initializer.dart';
@@ -20,6 +21,7 @@ import 'src/navigation/route_observer.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await LocalDataStore.init();
+  CleanupService.autoCleanIfNeeded();
   await FirebaseInitializer.initializeFirebase();
   await initializeDateFormatting('zh_CN');
   runApp(

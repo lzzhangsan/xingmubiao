@@ -123,4 +123,40 @@ class CleanupService {
       scannedFiles: scanned,
     );
   }
+
+  /// 启动时自动清理：距上次清理超过 7 天，或缓存+临时文件超过 50MB 时执行。
+  static Future<void> autoCleanIfNeeded() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final last = prefs.getInt('last_auto_clean') ?? 0;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      const week = 7 * 24 * 60 * 60 * 1000;
+      var should = (now - last) > week;
+
+      if (!should) {
+        var size = 0;
+        try {
+          final tmp = await getTemporaryDirectory();
+          if (await tmp.exists()) {
+            await for (final e in tmp.list(recursive: true)) {
+              if (e is File) size += await e.length();
+            }
+          }
+          final cache = await getApplicationCacheDirectory();
+          if (await cache.exists()) {
+            await for (final e in cache.list(recursive: true)) {
+              if (e is File) size += await e.length();
+            }
+          }
+        } catch (_) {}
+        if (size > 50 * 1024 * 1024) should = true;
+      }
+
+      if (should) {
+        await cleanOrphans();
+        await prefs.setInt('last_auto_clean', now);
+      }
+    } catch (_) {}
+  }
+
 }
