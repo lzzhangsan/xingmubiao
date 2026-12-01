@@ -11,6 +11,7 @@ import 'src/screens/home_screen.dart';
 import 'src/screens/family_dashboard_screen.dart';
 import 'src/screens/settings_screen.dart';
 import 'src/services/cleanup_service.dart';
+import 'src/services/image_store.dart';
 import 'src/screens/wishlist_screen.dart';
 import 'src/screens/add_reward_screen.dart';
 import 'src/services/firebase_initializer.dart';
@@ -21,6 +22,9 @@ import 'src/navigation/route_observer.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await LocalDataStore.init();
+  // 先把仍在缓存目录里的头像/打卡照片/背景图搬到永久目录，再做自动清理，
+  // 否则清理可能把还在使用的图片当成缓存删掉。
+  await ImageStore.migrateCachedImages();
   CleanupService.autoCleanIfNeeded();
   await FirebaseInitializer.initializeFirebase();
   await initializeDateFormatting('zh_CN');

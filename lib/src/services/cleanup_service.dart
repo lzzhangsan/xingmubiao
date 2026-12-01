@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/painting.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xingmubiao/src/services/image_store.dart';
 import 'package:xingmubiao/src/storage/local_data_store.dart';
 
 class CleanupResult {
@@ -24,10 +25,22 @@ class CleanupResult {
   }
 }
 
+/// 清理无用文件。
+///
+/// 安全原则：**只删除没有被任何数据引用的文件**。
+/// 头像、打卡照片、自定义背景的路径都记录在应用数据里，只要还被引用就绝不能删；
+/// 另外刚拍的照片可能还没来得及保存进数据，所以太新的文件也一律跳过。
 class CleanupService {
   CleanupService._();
 
-  static Future<CleanupResult> cleanOrphans() async {
+  /// 永久图片目录里的孤立文件，超过这个时间才会被清理。
+  static const Duration _imageGrace = Duration(hours: 24);
+
+  /// 缓存 / 临时目录里的文件，超过这个时间才会被清理。
+  static const Duration _cacheGrace = Duration(hours: 1);
+
+  /// 收集数据里所有被引用的文件路径。
+  static Future<Set<String>> _referencedPaths() async {
     await LocalDataStore.init();
     final prefs = await SharedPreferences.getInstance();
     final referenced = <String>{};
@@ -36,9 +49,13 @@ class CleanupService {
       if (value is String) {
         if (value.contains('/') || value.contains('\\')) referenced.add(value);
       } else if (value is List) {
-        for (final v in value) collect(v);
+        for (final v in value) {
+          collect(v);
+        }
       } else if (value is Map) {
-        for (final v in value.values) collect(v);
+        for (final v in value.values) {
+          collect(v);
+        }
       }
     }
 
@@ -50,65 +67,58 @@ class CleanupService {
         } catch (_) {
           collect(raw);
         }
+      } else if (raw is List) {
+        collect(raw);
       }
     }
+    return referenced;
+  }
+
+  static Future<CleanupResult> cleanOrphans() async {
+    final referenced = await _referencedPaths();
+    final now = DateTime.now();
 
     var removed = 0;
     var freed = 0;
     var scanned = 0;
 
-    Future<void> deleteIfOrphan(File file) async {
-      scanned++;
-      if (referenced.contains(file.path)) return;
+    /// 删除目录下「没被引用、且不是刚生成」的文件。
+    Future<void> sweep(Directory dir, Duration grace) async {
+      if (!await dir.exists()) return;
       try {
-        final len = await file.length();
-        await file.delete();
-        removed++;
-        freed += len;
+        await for (final entity in dir.list(recursive: true)) {
+          if (entity is! File) continue;
+          scanned++;
+          if (referenced.contains(entity.path)) continue;
+          try {
+            final stat = await entity.stat();
+            if (now.difference(stat.modified) < grace) continue;
+            await entity.delete();
+            removed++;
+            freed += stat.size;
+          } catch (_) {}
+        }
       } catch (_) {}
     }
 
-    // 1. backup_images 里不再被引用的图片
+    // 1. 永久图片目录（含旧版本遗留的 backup_images*）里不再被引用的图片
     final appDir = await getApplicationDocumentsDirectory();
-    final imgDir = Directory('${appDir.path}/backup_images');
-    if (await imgDir.exists()) {
-      await for (final entity in imgDir.list(recursive: true)) {
-        if (entity is File) await deleteIfOrphan(entity);
-      }
-    }
-
-    // 2. 临时目录全部清掉（导出 zip、临时图片等）
-    final tmp = await getTemporaryDirectory();
-    if (await tmp.exists()) {
-      await for (final entity in tmp.list(recursive: true)) {
-        if (entity is File) {
-          scanned++;
-          try {
-            final len = await entity.length();
-            await entity.delete();
-            removed++;
-            freed += len;
-          } catch (_) {}
+    await sweep(Directory('${appDir.path}/${ImageStore.dirName}'), _imageGrace);
+    try {
+      await for (final entity in appDir.list()) {
+        if (entity is Directory &&
+            ImageStore.baseName(entity.path).startsWith('backup_images')) {
+          await sweep(entity, _imageGrace);
         }
       }
-    }
+    } catch (_) {}
+
+    // 2. 临时目录（导出 zip、临时图片等）
+    await sweep(await getTemporaryDirectory(), _cacheGrace);
 
     // 3. 应用缓存目录
     try {
-      final cacheDir = await getApplicationCacheDirectory();
-      if (await cacheDir.exists()) {
-        await for (final entity in cacheDir.list(recursive: true)) {
-          if (entity is File) {
-            scanned++;
-            try {
-              final len = await entity.length();
-              await entity.delete();
-              removed++;
-              freed += len;
-            } catch (_) {}
-          }
-        }
-      }
+      await sweep(await getApplicationCacheDirectory(), _cacheGrace);
     } catch (_) {}
 
     // 4. Flutter 内存图片缓存
@@ -159,7 +169,6 @@ class CleanupService {
     } catch (_) {}
   }
 
-
   static Future<String> sizeReport() async {
     Future<int> dirSize(Directory d) async {
       var s = 0;
@@ -167,29 +176,39 @@ class CleanupService {
       try {
         await for (final e in d.list(recursive: true)) {
           if (e is File) {
-            try { s += await e.length(); } catch (_) {}
+            try {
+              s += await e.length();
+            } catch (_) {}
           }
         }
       } catch (_) {}
       return s;
     }
+
     String fmt(int b) {
       final mb = b / (1024 * 1024);
       if (mb >= 1) return '${mb.toStringAsFixed(1)} MB';
       return '${(b / 1024).ceil()} KB';
     }
+
     final app = await getApplicationDocumentsDirectory();
     final cache = await getApplicationCacheDirectory();
     final tmp = await getTemporaryDirectory();
-    final img = Directory('${app.path}/backup_images');
+    var images = await dirSize(Directory('${app.path}/${ImageStore.dirName}'));
+    try {
+      await for (final entity in app.list()) {
+        if (entity is Directory &&
+            ImageStore.baseName(entity.path).startsWith('backup_images')) {
+          images += await dirSize(entity);
+        }
+      }
+    } catch (_) {}
     final a = await dirSize(app);
     final c = await dirSize(cache);
-    final t2 = await dirSize(tmp);
-    final i = await dirSize(img);
+    final t = await dirSize(tmp);
     return '应用文件：${fmt(a)}\n'
-        '其中备份图片：${fmt(i)}\n'
+        '其中图片（头像、打卡照片、背景）：${fmt(images)}\n'
         '缓存目录：${fmt(c)}\n'
-        '临时目录：${fmt(t2)}';
+        '临时目录：${fmt(t)}';
   }
-
 }

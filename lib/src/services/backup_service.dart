@@ -1,8 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
-import 'package:archive/archive.dart';
 import 'package:archive/archive_io.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
@@ -16,6 +14,7 @@ import 'package:xingmubiao/src/models/reward.dart';
 import 'package:xingmubiao/src/models/user.dart';
 import 'package:xingmubiao/src/services/checkin_service.dart';
 import 'package:xingmubiao/src/services/goal_service.dart';
+import 'package:xingmubiao/src/services/image_store.dart';
 import 'package:xingmubiao/src/services/point_service.dart';
 import 'package:xingmubiao/src/services/reward_service.dart';
 import 'package:xingmubiao/src/services/user_service.dart';
@@ -139,24 +138,13 @@ class BackupService {
 
   static const int _backupVersion = 3;
   static const String _dataFileName = 'xingmubiao_data.json';
-  static const String _imageDirPrefix = 'backup_images';
-  static const String _bgImageKeyPart = 'custom_bg_image';
+
+  /// 只对当前这台手机有意义的运行时记录，不属于用户数据：
+  /// 不放进备份，导入旧备份时也忽略。
+  static const Set<String> _deviceLocalKeys = {'last_auto_clean'};
 
   /// 以 JSON 数组形式保存的业务数据。
-  static const List<String> _listKeys = [
-    'users',
-    'goals',
-    'checkins',
-    'points',
-    'rewards',
-  ];
-
-  /// 业务数据里可能保存图片路径的字段。
-  static const List<String> _imageFields = [
-    'avatarUrl',
-    'imageUrl',
-    'imageUrls',
-  ];
+  static const List<String> _listKeys = ImageStore.listKeys;
 
   static const Map<String, String> _recordLabels = {
     'users': '成员',
@@ -178,7 +166,8 @@ class BackupService {
     await LocalDataStore.init();
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
-    final data = _readAllPrefs(prefs);
+    final data = _readAllPrefs(prefs)
+      ..removeWhere((key, _) => _deviceLocalKeys.contains(key));
 
     final warnings = <String>[];
     final collector = _ImageCollector();
@@ -380,6 +369,7 @@ class BackupService {
     final data = <String, dynamic>{};
     for (final entry in rawData.entries) {
       final key = entry.key.toString();
+      if (_deviceLocalKeys.contains(key)) continue;
       final value = entry.value;
       if (value is String || value is int || value is double || value is bool) {
         data[key] = value;
@@ -443,8 +433,9 @@ class BackupService {
     final snapshot = _readAllPrefs(prefs);
 
     final appDir = await getApplicationDocumentsDirectory();
+    final imageRoot = await ImageStore.rootDir();
     final newImageDir = Directory(
-      '${appDir.path}/${_imageDirPrefix}_${DateTime.now().millisecondsSinceEpoch}',
+      '${imageRoot.path}/import_${DateTime.now().millisecondsSinceEpoch}',
     );
     final warnings = <String>[];
     var wroteData = false;
@@ -516,7 +507,7 @@ class BackupService {
       _resetServiceCaches();
 
       // 6. 清理旧的图片目录（所有数据已被整体替换，不会再被引用）。
-      _cleanupOldImageDirs(appDir, keep: newImageDir.path);
+      _cleanupOldImages(appDir, imageRoot, keep: newImageDir.path);
 
       return ImportResult(
         summary: _summarize(stored, pathMap.length),
@@ -632,45 +623,13 @@ class BackupService {
     );
   }
 
-  /// 对业务数据里所有图片路径（成员头像、打卡图片、奖励图片、每个孩子的自定义背景）
-  /// 统一应用 [mapper]。导出和导入共用这一处，保证两边覆盖范围一致。
+  /// 对业务数据里所有图片路径统一应用 [mapper]（实现见 [ImageStore.transformPaths]）。
   static void _transformImages(
     Map<String, dynamic> data,
     String Function(String) mapper,
     List<String> warnings,
-  ) {
-    for (final key in _listKeys) {
-      final raw = data[key];
-      if (raw is! String || raw.isEmpty) continue;
-      try {
-        final decoded = jsonDecode(raw);
-        if (decoded is! List) {
-          warnings.add('「${_recordLabels[key]}」数据格式异常，已原样处理。');
-          continue;
-        }
-        for (final item in decoded) {
-          if (item is! Map) continue;
-          for (final field in _imageFields) {
-            final value = item[field];
-            if (value is String) {
-              item[field] = mapper(value);
-            } else if (value is List) {
-              item[field] =
-                  value.map((e) => e is String ? mapper(e) : e).toList();
-            }
-          }
-        }
-        data[key] = jsonEncode(decoded);
-      } catch (e) {
-        warnings.add('「${_recordLabels[key]}」数据解析失败，已原样处理：$e');
-      }
-    }
-    for (final key in data.keys.toList()) {
-      if (!key.contains(_bgImageKeyPart)) continue;
-      final value = data[key];
-      if (value is String) data[key] = mapper(value);
-    }
-  }
+  ) =>
+      ImageStore.transformPaths(data, mapper, warnings);
 
   /// 逐条用数据模型解析一遍：能解析，导入后应用才不会在启动时因为坏记录而崩溃。
   static void _validateRecords(Map<String, dynamic> data) {
@@ -717,11 +676,24 @@ class BackupService {
     RewardService.resetCache();
   }
 
-  static void _cleanupOldImageDirs(Directory appDir, {required String keep}) {
+  /// 导入成功后清理旧图片：所有数据已被整体替换，旧数据引用的图片不会再被用到。
+  static void _cleanupOldImages(
+    Directory appDir,
+    Directory imageRoot, {
+    required String keep,
+  }) {
     try {
+      // 永久图片目录里，除了刚还原的这一批，其余都属于被替换掉的旧数据。
+      for (final entity in imageRoot.listSync()) {
+        if (entity.path == keep) continue;
+        try {
+          entity.deleteSync(recursive: true);
+        } catch (_) {}
+      }
+      // 旧版本遗留的 backup_images* 目录。
       for (final entity in appDir.listSync()) {
-        if (entity is! Directory || entity.path == keep) continue;
-        if (_baseName(entity.path).startsWith(_imageDirPrefix)) {
+        if (entity is Directory &&
+            _baseName(entity.path).startsWith('backup_images')) {
           try {
             entity.deleteSync(recursive: true);
           } catch (_) {}
@@ -751,20 +723,11 @@ class BackupService {
   }
 }
 
-String _baseName(String path) => path.split(RegExp(r'[\\/]')).last;
+String _baseName(String path) => ImageStore.baseName(path);
 
-bool _isRemote(String value) =>
-    value.startsWith('http://') ||
-    value.startsWith('https://') ||
-    value.startsWith('data:');
+bool _isRemote(String value) => ImageStore.isRemote(value);
 
-String _extensionOf(String path) {
-  final name = _baseName(path);
-  final dot = name.lastIndexOf('.');
-  if (dot <= 0 || dot == name.length - 1) return '.jpg';
-  final ext = name.substring(dot).toLowerCase();
-  return RegExp(r'^\.[a-z0-9]{1,5}$').hasMatch(ext) ? ext : '.jpg';
-}
+String _extensionOf(String path) => ImageStore.extensionOf(path);
 
 /// 导出时收集所有本地图片：同一个文件只打包一次，网络图片原样保留。
 class _ImageCollector {

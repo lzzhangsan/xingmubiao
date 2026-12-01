@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:provider/provider.dart';
 import 'package:xingmubiao/src/services/backup_service.dart';
 import 'package:xingmubiao/src/services/cleanup_service.dart';
+import 'package:xingmubiao/src/services/image_store.dart';
 import 'package:xingmubiao/src/services/point_service.dart';
 import 'package:xingmubiao/src/services/checkin_service.dart';
 import 'package:image_picker/image_picker.dart';
@@ -427,8 +428,9 @@ Future<void> _exportData() async {
                               final picker = ImagePicker();
                               final XFile? file = await picker.pickImage(source: ImageSource.gallery);
                               if (file != null) {
-                                await provider.setCustomBgImage(file.path);
-                                _imageController.text = file.path;
+                                final saved = await ImageStore.persist(file.path);
+                                await provider.setCustomBgImage(saved);
+                                _imageController.text = saved;
                                 setState(() {});
                               }
                             },
@@ -441,8 +443,9 @@ Future<void> _exportData() async {
                               final picker = ImagePicker();
                               final XFile? file = await picker.pickImage(source: ImageSource.camera);
                               if (file != null) {
-                                await provider.setCustomBgImage(file.path);
-                                _imageController.text = file.path;
+                                final saved = await ImageStore.persist(file.path);
+                                await provider.setCustomBgImage(saved);
+                                _imageController.text = saved;
                                 setState(() {});
                               }
                             },

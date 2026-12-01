@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import 'package:xingmubiao/src/models/user.dart';
 import 'package:xingmubiao/src/providers/app_provider.dart';
+import 'package:xingmubiao/src/services/image_store.dart';
 import 'package:xingmubiao/src/services/user_service.dart';
 // 添加头像编辑器的导入
 import 'package:xingmubiao/src/widgets/avatar_editor.dart';
@@ -68,8 +69,8 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
               onTap: () async {
                 final image = await ImagePicker().pickImage(source: ImageSource.camera);
                 if (image != null) {
-                  // 拍照后直接选择，不进行编辑
-                  onPicked(image);
+                  final saved = await ImageStore.persist(image.path);
+                  onPicked(XFile(saved));
                 }
                 if (mounted) Navigator.pop(ctx);
               },
@@ -83,7 +84,8 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                   // 从相册选择后可以进行编辑
                   final result = await _editAvatar(context, image);
                   if (result != null && mounted) {
-                    onPicked(result);
+                    final saved = await ImageStore.persist(result.path);
+                    onPicked(XFile(saved));
                   }
                 }
                 if (mounted) Navigator.pop(ctx);

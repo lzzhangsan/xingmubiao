@@ -11,6 +11,7 @@ import 'package:xingmubiao/src/providers/app_provider.dart';
 import 'package:xingmubiao/src/screens/user_management_screen.dart';
 import 'package:xingmubiao/src/services/checkin_service.dart';
 import 'package:xingmubiao/src/services/goal_service.dart';
+import 'package:xingmubiao/src/services/image_store.dart';
 import 'package:xingmubiao/src/services/point_service.dart';
 import 'package:xingmubiao/src/widgets/child_selector.dart';
 
@@ -436,7 +437,10 @@ class _CheckinGoalItemState extends State<_CheckinGoalItem> {
     try {
       final image = await ImagePicker().pickImage(source: ImageSource.camera);
       if (image != null) {
-        setState(() => _images.add(image));
+        // 先复制到永久目录：ImagePicker 给的是缓存目录里的临时文件，随时可能被系统清掉。
+        final savedPath = await ImageStore.persist(image.path);
+        if (!mounted) return;
+        setState(() => _images.add(XFile(savedPath)));
       }
     } catch (e) {
       if (!mounted) return;
